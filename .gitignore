@@ -1,0 +1,21 @@
+# Build outputs and test artifacts
+src/*.exe
+src/test-*/
+bin/
+obj/
+*.pdb
+*.user
+*.suo
+.vs/
+.vscode/
+# Local data and secrets
+history.json
+folder.txt
+*.part
+ready.txt
+stop
+.env
+.env.*
+# OS files
+Thumbs.db
+.DS_Store
