@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>LinkDrop</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<body>
+<header class="header"><div class="brand"><div class="logo">⇄</div><div><h1>LinkDrop</h1><p>局域网 · 双向传输</p></div></div><div id="status" class="pill"><i></i>正在连接</div></header>
+<main>
+<section id="welcome" class="card welcome" hidden><h2 id="welcomeTitle">连接电脑</h2><p id="welcomeText">在电脑打开 LinkDrop，用手机扫描二维码。</p><button id="retry" hidden>重新尝试</button></section>
+<section id="dashboard" hidden>
+<div class="layout">
+<aside class="card connection"><div class="section-title"><h2>设备连接</h2><span class="tag" id="roleLabel"></span></div>
+<div class="device"><div class="device-icon">▣</div><div><strong id="selfLabel">本机</strong><small>LinkDrop</small></div><i class="dot"></i></div>
+<div class="linkline">⇅</div><div class="device peer"><div class="device-icon phone">▯</div><div><strong id="peerLabel">等待连接</strong><small id="peerDetail">同一局域网</small></div></div>
+<div id="pairArea" hidden><div class="qr-wrap"><img id="qr" alt="手机配对二维码"></div><p class="hint">手机扫描二维码，并在电脑确认连接</p><label for="addressSelect">网络地址</label><select id="addressSelect"></select><button id="copyLink" class="secondary full">复制配对链接</button></div>
+<div id="approval" class="approval" hidden><strong id="approvalText">有设备请求连接</strong><p>仅确认你自己的手机。</p><div class="buttons"><button id="approve">允许</button><button id="reject" class="secondary">拒绝</button></div></div>
+<button id="disconnect" class="secondary full" hidden>断开连接</button>
+<div id="saveInfo" class="save-info" hidden><small>电脑保存位置</small><div id="saveFolder"></div><small>可在 Windows 系统托盘更改</small></div>
+</aside>
+<div class="workspace">
+<section class="card transfer"><div class="section-title"><h2>发送文件</h2><span class="subtle">单文件 ≤ 2 GB</span></div><input id="files" type="file" multiple hidden><div id="drop" class="drop" tabindex="0" role="button"><div class="upload-icon">↑</div><strong>选择或拖拽文件</strong><span>图片、视频、文档与其他文件</span><button id="choose" type="button">选择文件</button></div><div id="queue" aria-live="polite"></div></section>
+<section class="card text-card"><div class="section-title"><h2>发送文字</h2><button id="paste" class="ghost">粘贴</button></div><textarea id="text" rows="4" placeholder="输入文字、链接或代码……" maxlength="50000"></textarea><div class="text-actions"><span id="count" class="subtle">0 字符</span><button id="sendText">发送文字 →</button></div></section>
+</div></div>
+<section class="card history"><div class="section-title"><h2>传输记录</h2><div class="filters"><button data-filter="all" class="active">全部</button><button data-filter="file">文件</button><button data-filter="text">文字</button></div></div><div id="items"></div></section>
+</section>
+</main><footer>仅用于可信局域网 · 数据保存在电脑本地 · 传输未加密</footer>
+<div id="toast" role="status"></div><dialog id="preview"><button id="closePreview" class="secondary">关闭 ✕</button><img id="previewImage" alt="图片预览"><a id="previewDownload" class="button">下载原图</a></dialog>
+</body></html>
