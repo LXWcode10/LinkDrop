@@ -28,7 +28,7 @@ namespace LinkDrop{
    Check(Req(s,"GET","/api/status",pc,null,"Origin: http://evil.example\r\n").code==403,"cross-origin denied");
    var qr=Req(s,"GET","/api/qr?ip=127.0.0.1&key="+pc);Check(qr.code==200&&qr.body[0]==137&&qr.body[1]==80,"QR PNG generated");File.WriteAllBytes(Path.Combine(path,"qr.png"),qr.body);
    Check(Req(s,"POST","/api/pair","",J(new{pair="bad",device="test"})).code==403,"wrong pairing token denied");
-   var r=Req(s,"POST","/api/pair","",J(new{pair=pair,device="安卓测试"}));Check(r.code==200,"pair request");string phone=(string)D(r)["token"];
+   var r=Req(s,"POST","/api/pair","",J(new{pair=pair,device="安卓测试",historyKey=new string('a',64)}));Check(r.code==200,"pair request");string phone=(string)D(r)["token"];
    Check((string)D(Req(s,"GET","/api/status",phone))["role"]=="pending"&&Req(s,"GET","/api/items",phone).code==403,"pending cannot access data");
    Check(Req(s,"POST","/api/approve",pc,J(new{accept="yes"})).code==200,"desktop approval");
    Check((string)D(Req(s,"GET","/api/status",phone))["role"]=="phone","phone authorized");
@@ -39,7 +39,29 @@ namespace LinkDrop{
    r=Req(s,"GET","/api/file?key="+pc+"&id="+img+"&preview=1");Check(r.code==200&&r.header.Contains("image/png")&&r.body.SequenceEqual(qr.body),"desktop preview bytes");
    Check(Req(s,"POST","/api/upload",pc,new byte[0],"X-File-Name: "+Uri.EscapeDataString("电脑资料.txt")+"\r\n").code==201&&File.Exists(Path.Combine(s.Folder,"电脑资料 (1).txt")),"duplicate renamed and empty file");
    Check(Req(s,"POST","/api/upload",phone,new byte[]{1},"X-File-Name: "+Uri.EscapeDataString("../outside.txt")+"\r\n").code==201&&File.Exists(Path.Combine(s.Folder,"outside.txt")),"safe filename");
+   Check((bool)D(Req(s,"GET","/api/status",pc))["connected"],"heartbeat shows phone online");
+   s.lastSeen=DateTime.UtcNow.AddSeconds(-16);
+   var away=D(Req(s,"GET","/api/status",pc));
+   Check(!(bool)away["connected"]&&(bool)away["paired"],"heartbeat expiry keeps pairing");
+   Check(Req(s,"GET","/api/status",phone).code==200&&(bool)D(Req(s,"GET","/api/status",pc))["connected"],"resume without pairing");
+   s.lastSeen=DateTime.UtcNow.AddSeconds(-16);
+   var fresh=new Uri(s.PairUrl("127.0.0.1")).Fragment.Substring(6);
+   var request=Req(s,"POST","/api/pair","",J(new{pair=fresh,device="replacement",historyKey=new string('b',64)}));
+   Check(request.code==200&&Req(s,"GET","/api/items",(string)D(request)["token"]).code==403,"away permits request but still needs approval");
+   Req(s,"POST","/api/approve",pc,J(new{accept="no"}));
+   Check(Req(s,"GET","/api/status",phone).code==200,"declining replacement preserves original pairing");
    Check(Req(s,"POST","/api/disconnect",pc,J(new{})).code==200&&Req(s,"GET","/api/status",phone).code==401&&Req(s,"POST","/api/pair","",J(new{pair=pair,device="old"})).code==403,"disconnect revokes tokens");
+   fresh=new Uri(s.PairUrl("127.0.0.1")).Fragment.Substring(6);
+   string same=(string)D(Req(s,"POST","/api/pair","",J(new{pair=fresh,historyKey=new string('a',64)})))["token"];
+   Req(s,"POST","/api/approve",pc,J(new{accept="yes"}));
+   Check(Encoding.UTF8.GetString(Req(s,"GET","/api/items",same).body).Contains("你好，手机")&&Req(s,"GET","/api/file?key="+same+"&id="+id).code==200,"same browser restores text and files after re-pairing");
+   Check(Req(s,"GET","/api/items",phone).code==401,"old token cannot read restored history");
+   s.lastSeen=DateTime.UtcNow.AddSeconds(-16);
+   fresh=new Uri(s.PairUrl("127.0.0.1")).Fragment.Substring(6);
+   string other=(string)D(Req(s,"POST","/api/pair","",J(new{pair=fresh,historyKey=new string('b',64)})))["token"];
+   Req(s,"POST","/api/approve",pc,J(new{accept="yes"}));
+   Check(Encoding.UTF8.GetString(Req(s,"GET","/api/items",other).body)=="[]"&&Req(s,"GET","/api/file?key="+other+"&id="+id).code==404,"different browser isolated");
+   Check(Req(s,"GET","/api/status",same).code==401,"replacement invalidates prior phone");
    Check(Req(s,"GET","/api/items",pc).code==200&&File.Exists(Path.Combine(path,"history.json")),"persistent history");
   }}
  }

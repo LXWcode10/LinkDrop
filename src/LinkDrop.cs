@@ -27,6 +27,14 @@ namespace LinkDrop {
   readonly JavaScriptSerializer json=new JavaScriptSerializer {MaxJsonLength=16*1024*1024};
   readonly string root,historyPath,configPath; readonly List<Item> items=new List<Item>();
   public readonly string Desktop=Token(); string pair=Token(),pending="",mobile="",session="",device=""; DateTime expires;
+  string nextSession="", nextDevice="";
+  internal DateTime lastSeen=DateTime.MinValue;
+  bool Online { get { return mobile!="" && (DateTime.UtcNow-lastSeen).TotalSeconds < 15; } }
+  // 持久标识只用来选择历史记录，不能用于授权。
+  static string HistoryId(string secret){
+   if(!System.Text.RegularExpressions.Regex.IsMatch(secret,@"^[a-f0-9]{64}$"))return Token();
+   using(var hash=SHA256.Create())return "browser-"+Convert.ToBase64String(hash.ComputeHash(Encoding.ASCII.GetBytes(secret)));
+  }
   volatile bool stopped; public readonly int Port; public string Folder {get;private set;} readonly bool localOnly;
   public Server(string dataRoot, bool test, bool offline=false) {
    localOnly=test; root=dataRoot; Directory.CreateDirectory(root); historyPath=Path.Combine(root,"history.json"); configPath=Path.Combine(root,"folder.txt");
@@ -34,7 +42,15 @@ namespace LinkDrop {
    try {if(File.Exists(configPath)) Folder=File.ReadAllText(configPath).Trim();}catch{}
    Directory.CreateDirectory(Folder);
    try {if(File.Exists(historyPath)) items.AddRange(json.Deserialize<List<Item>>(File.ReadAllText(historyPath)));}catch{}
-   if(offline){Port=18765;return;} listener=new TcpListener(test?IPAddress.Loopback:IPAddress.Any,0); listener.Start(32); Port=((IPEndPoint)listener.LocalEndpoint).Port;
+   if(offline){Port=18765;return;} // 同一 IP 和端口下，手机浏览器才能找回持久化的数据。
+   string portFile=Path.Combine(root,"port.txt");
+   int preferred=0;
+   try{if(!test && File.Exists(portFile))int.TryParse(File.ReadAllText(portFile),out preferred);}catch(IOException){}
+   if(preferred<1024||preferred>65535)preferred=0;
+   listener=new TcpListener(test?IPAddress.Loopback:IPAddress.Any,preferred);
+   try{listener.Start(32);}catch(SocketException){listener.Stop();listener=new TcpListener(test?IPAddress.Loopback:IPAddress.Any,0);listener.Start(32);}
+   Port=((IPEndPoint)listener.LocalEndpoint).Port;
+   if(!test)try{File.WriteAllText(portFile,Port.ToString());}catch(IOException){}
    new Thread(Listen){IsBackground=true}.Start();
   }
   public static string Token(){byte[] b=new byte[18];using(var rng=RandomNumberGenerator.Create())rng.GetBytes(b);return Convert.ToBase64String(b).Replace("+","-").Replace("/","_").TrimEnd('=');}
@@ -62,7 +78,7 @@ namespace LinkDrop {
   static void Send(Stream s,int code,string mime,byte[] b){Head(s,code,mime,b.Length);s.Write(b,0,b.Length);}
   void Reply(Stream s,object o,int code=200){Send(s,code,"application/json; charset=utf-8",Encoding.UTF8.GetBytes(Serialize(o)));}
   void Asset(Stream s,string name,string mime){using(var r=Assembly.GetExecutingAssembly().GetManifestResourceStream(name)){if(r==null)throw new HttpError(404,"未找到");using(var m=new MemoryStream()){r.CopyTo(m);Send(s,200,mime,m.ToArray());}}}
-  void Expire(){if(pending!=""&&DateTime.UtcNow>expires){pending="";device="";}}
+  void Expire(){if(pending!=""&&DateTime.UtcNow>expires){pending="";nextDevice="";nextSession="";}}
   string Role(string token,IPAddress remote){lock(sync){Expire();if(token==Desktop&&IPAddress.IsLoopback(remote))return "pc";if(token!=""&&token==mobile)return "phone";if(token!=""&&token==pending)return "pending";return "";}}
   void Require(bool cond,int code,string msg){if(!cond)throw new HttpError(code,msg);}
   void Handle(TcpClient client){
@@ -82,27 +98,33 @@ namespace LinkDrop {
     if(method=="GET"&&p=="/app.js"){Asset(s,"app.js","application/javascript; charset=utf-8");return;}
     if(method=="GET"&&p=="/style.css"){Asset(s,"style.css","text/css; charset=utf-8");return;}
     if(method=="GET"&&p=="/favicon.ico"){Send(s,200,"image/x-icon",new byte[0]);return;}
-    if(method=="POST"&&p=="/api/pair"){var b=Body(s,len);lock(sync){Expire();Require(Val(b,"pair")==pair,403,"二维码已失效，请重新扫码");Require(mobile==""&&pending=="",409,"已有设备连接或等待确认");pending=Token();device=Val(b,"device");if(device.Length>60)device=device.Substring(0,60);if(device=="")device="手机";expires=DateTime.UtcNow.AddMinutes(2);Reply(s,new{token=pending});}return;}
+    if(method=="POST"&&p=="/api/pair"){var b=Body(s,len);lock(sync){Expire();Require(Val(b,"pair")==pair,403,"二维码已失效，请重新扫码");Require(!Online&&pending=="",409,"已有设备在线或等待确认，请稍后重试");
+     pending=Token();nextSession=HistoryId(Val(b,"historyKey"));
+     nextDevice=Val(b,"device");if(nextDevice.Length>60)nextDevice=nextDevice.Substring(0,60);if(nextDevice=="")nextDevice="手机";expires=DateTime.UtcNow.AddMinutes(2);Reply(s,new{token=pending});}return;}
     string token=Header(h,"X-LinkDrop-Key");if(method=="GET"&&(p=="/api/qr"||p=="/api/file"))token=Query(u,"key");
     string role=Role(token,remote);Require(role!="",401,"连接已失效，请重新配对");
-    if(method=="GET"&&p=="/api/status"){lock(sync){Reply(s,new{role=role,connected=mobile!="",pending=role=="pc"&&pending!="",device=device,folder=role=="pc"?Folder:"",urls=role=="pc"?Addresses().Select(a=>PairUrl(a)).ToArray():new string[0]});}return;}
+    if(method=="GET"&&p=="/api/status"){lock(sync){
+     role=Role(token,remote);Require(role!="",401,"连接已失效");
+     if(role=="phone")lastSeen=DateTime.UtcNow;
+     Reply(s,new{role=role,connected=Online,paired=mobile!="",pending=role=="pc"&&pending!="",requestDevice=role=="pc"?nextDevice:"",device=device,folder=role=="pc"?Folder:"",urls=role=="pc"?Addresses().Select(a=>PairUrl(a)).ToArray():new string[0]});}return;}
     Require(role!="pending",403,"等待电脑确认");
-    if(method=="POST"&&p=="/api/approve"){Require(role=="pc",403,"仅电脑可确认");var b=Body(s,len);lock(sync){Expire();Require(pending!="",409,"没有待确认设备");if(Val(b,"accept")=="yes"){mobile=pending;session=Token();}else{device="";pair=Token();}pending="";Reply(s,new{ok=true});}return;}
-    if(method=="POST"&&p=="/api/disconnect"){lock(sync){pending="";mobile="";session="";device="";pair=Token();Reply(s,new{ok=true});}return;}
+    if(method=="POST"&&p=="/api/approve"){Require(role=="pc",403,"仅电脑可确认");var b=Body(s,len);lock(sync){Expire();Require(pending!="",409,"没有待确认设备");if(Val(b,"accept")=="yes"){mobile=pending;session=nextSession;device=nextDevice;lastSeen=DateTime.MinValue;
+     }pending="";nextDevice="";nextSession="";pair=Token();Reply(s,new{ok=true});}return;}
+    if(method=="POST"&&p=="/api/disconnect"){lock(sync){Require(role=="pc"||token==mobile,401,"连接已失效");pending="";mobile="";session="";device="";nextDevice="";nextSession="";lastSeen=DateTime.MinValue;pair=Token();Reply(s,new{ok=true});}return;}
     if(method=="GET"&&p=="/api/qr"){Require(role=="pc",403,"仅电脑可查看");string ip=Query(u,"ip");Require(Addresses().Contains(ip),400,"地址无效");Send(s,200,"image/png",Qr.Render(PairUrl(ip)));return;}
-    if(method=="GET"&&p=="/api/items"){lock(sync){Reply(s,items.Where(x=>role=="pc"||x.session==session).OrderByDescending(x=>x.time).Take(300).Select(x=>new{x.id,x.name,x.kind,x.from,x.text,x.time,x.size,x.mime}).ToArray());}return;}
+    if(method=="GET"&&p=="/api/items"){lock(sync){Require(role=="pc"||token==mobile,401,"连接已失效");Reply(s,items.Where(x=>role=="pc"||x.session==session).OrderByDescending(x=>x.time).Take(300).Select(x=>new{x.id,x.name,x.kind,x.from,x.text,x.time,x.size,x.mime}).ToArray());}return;}
     if(method=="POST"&&(p=="/api/text"||p=="/api/upload")){
-     string sid;lock(sync){Require(mobile!="",409,"请先连接手机");sid=session;}
+     string sid,active;lock(sync){Require(role=="pc"||token==mobile,401,"连接已失效");Require(mobile!="",409,"请先连接手机");sid=session;active=mobile;}
      var item=new Item{id=Token(),from=role,time=DateTime.UtcNow.ToString("o"),session=sid};
      if(p=="/api/text"){var b=Body(s,len);item.kind="text";item.text=Val(b,"text");Require(item.text.Length>0&&item.text.Length<=50000,400,"文字长度无效");item.name="文字";item.size=Encoding.UTF8.GetByteCount(item.text);}
      else {Require(length!=""&&len<=2147483648L,413,"单文件上限 2 GB");item.kind="file";item.name=SafeName(Uri.UnescapeDataString(Header(h,"X-File-Name")));item.mime=Mime(item.name);item.size=len;
       string dir;lock(sync)dir=Folder;Directory.CreateDirectory(dir);string tmp=Path.Combine(dir,".linkdrop-"+item.id+".part");try{using(var f=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write)){var b=new byte[65536];long left=len;while(left>0){int n=s.Read(b,0,(int)Math.Min(left,b.Length));if(n==0)throw new IOException("传输中断");f.Write(b,0,n);left-=n;}}
-       lock(sync){Require(session==sid&&mobile!="",409,"设备连接已断开");string path=Unique(dir,item.name);File.Move(tmp,path);item.path=path;}
+       lock(sync){Require(session==sid&&mobile==active,409,"设备连接已断开");string path=Unique(dir,item.name);File.Move(tmp,path);item.path=path;}
       }finally{if(File.Exists(tmp))File.Delete(tmp);}
      }
-     lock(sync){Require(session==sid&&mobile!="",409,"设备连接已断开");items.Add(item);try{Save();}catch{items.Remove(item);throw;}}Reply(s,new{ok=true,id=item.id},201);return;
+     lock(sync){Require(session==sid&&mobile==active,409,"设备连接已断开");items.Add(item);try{Save();}catch{items.Remove(item);throw;}}Reply(s,new{ok=true,id=item.id},201);return;
     }
-    if(method=="GET"&&p=="/api/file"){Item item;lock(sync)item=items.FirstOrDefault(x=>x.id==Query(u,"id")&&x.kind=="file"&&(role=="pc"||x.session==session));Require(item!=null&&File.Exists(item.path),404,"文件不存在");bool preview=Query(u,"preview")=="1"&&item.mime.StartsWith("image/");using(var f=new FileStream(item.path,FileMode.Open,FileAccess.Read,FileShare.Read)){Head(s,200,preview?item.mime:"application/octet-stream",f.Length,preview?"":"Content-Disposition: attachment; filename=\"download\"; filename*=UTF-8''"+Uri.EscapeDataString(item.name)+"\r\n");f.CopyTo(s);}return;}
+    if(method=="GET"&&p=="/api/file"){Item item;lock(sync)item=items.FirstOrDefault(x=>x.id==Query(u,"id")&&x.kind=="file"&&(role=="pc"||(token==mobile&&x.session==session)));Require(item!=null&&File.Exists(item.path),404,"文件不存在");bool preview=Query(u,"preview")=="1"&&item.mime.StartsWith("image/");using(var f=new FileStream(item.path,FileMode.Open,FileAccess.Read,FileShare.Read)){Head(s,200,preview?item.mime:"application/octet-stream",f.Length,preview?"":"Content-Disposition: attachment; filename=\"download\"; filename*=UTF-8''"+Uri.EscapeDataString(item.name)+"\r\n");f.CopyTo(s);}return;}
     throw new HttpError(404,"未找到");
    }catch(HttpError e){try{Reply(s,new{error=e.Message},e.Code);}catch{}}catch(IOException){try{Reply(s,new{error="传输中断或无法保存文件"},500);}catch{}}catch(Exception){try{Reply(s,new{error="服务处理失败"},500);}catch{}}
   }
